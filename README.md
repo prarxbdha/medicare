@@ -19,6 +19,7 @@ Community Project (1BCP308), Dept. of ISE, DSCE Bengaluru.
 | Taken / Later / Skipped, every answer saved with a timestamp | `db.rs` → `respond`, `dose_events` table |
 | Grace period: unanswered reminders become "Not confirmed" | `db.rs` → `refresh` |
 | Caregiver alert after N missed or unconfirmed doses in a row (opens SMS or WhatsApp) | `db.rs` → `check_alert`, `alertCard` |
+| **Automatic caregiver SMS** (Android): sent by the phone itself, even when the app is closed | `db.rs` → `planned_sms`, `src-tauri/src/sms.rs`, `src-tauri/android/SmsPlugin.kt` |
 | 7-day history | `screenHistory` |
 | Settings: text size, caregiver, threshold, grace period, voice, times | `screenSettings` |
 
@@ -100,7 +101,7 @@ src-tauri/capabilities/      permissions (notifications, opening SMS/WhatsApp)
 
 - **Voice:** spoken reminders use the browser speech engine. Desktop and Chrome support it. Android's built-in WebView often does **not**. If reminders are silent on your phone, you will need a native text-to-speech plugin for Tauri.
 - **Notifications:** on Android, the next 24 hours of reminders are handed to the system, so they appear even when the app is closed. Allow notifications when asked (Settings → "Allow notifications"). Some phones (Xiaomi, Oppo, Vivo and others) also need battery optimisation turned off for MediCare.
-- **Caregiver alert:** MediCare opens the SMS or WhatsApp app with the message already written. The user presses Send. It never sends messages by itself.
+- **Caregiver alert:** by default MediCare opens SMS or WhatsApp with the message written, and the user presses Send. With **Settings → Send an SMS to the caregiver automatically** turned on, the phone sends the SMS itself (Android asks for SMS permission once). It works out in advance when the alert would be due and sets an Android alarm, so the SMS goes out even when MediCare is closed. Every answer in the app moves or cancels that alarm. It needs a SIM with signal and costs a normal SMS. Some phones also need Settings → Apps → MediCare → *Alarms & reminders* allowed for the SMS to go out on time.
 - **OCR** works best on clear, printed prescriptions. Handwriting is often misread, which is why every detail must be checked before saving.
 
 MediCare is a reminder and tracking aid. It does not diagnose, prescribe or change a doctor's instructions.

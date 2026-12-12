@@ -61,6 +61,13 @@ jobs:
       - name: Create app icons (after the Android project exists, so Android gets them too)
         run: npx tauri icon app-icon.png
 
+      - name: Add automatic caregiver SMS (Android code and permissions)
+        run: |
+          mkdir -p src-tauri/gen/android/app/src/main/java/com/dsce/medicare
+          cp src-tauri/android/SmsPlugin.kt src-tauri/gen/android/app/src/main/java/com/dsce/medicare/
+          python3 src-tauri/android/patch-manifest.py src-tauri/gen/android/app/src/main/AndroidManifest.xml
+          grep -n "SEND_SMS\|SmsAlarmReceiver" src-tauri/gen/android/app/src/main/AndroidManifest.xml
+
       - name: Build APK (64-bit and 32-bit ARM phones)
         run: npx tauri android build --apk --target aarch64 --target armv7 --ci
 

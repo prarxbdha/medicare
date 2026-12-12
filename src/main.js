@@ -184,6 +184,7 @@ function alertCard(a) {
   return `<section class="card inverse" role="alert">
     <h2 style="margin-top:0">${icon("alert")} ${a.miss_count} reminders missed in a row</h2>
     <p>Let ${esc(who)} know, so they can check on you.</p>
+    ${state.today?.sms_problem ? `<p class="bold">${esc(state.today.sms_problem)}</p>` : ""}
     ${s.caregiver_phone ? `
       <button class="btn primary" data-alert="sms" data-id="${a.id}">${icon("phone")} Send SMS to ${esc(who)}</button>
       <button class="btn" data-alert="whatsapp" data-id="${a.id}">Send on WhatsApp</button>`
@@ -399,6 +400,9 @@ function screenSettings() {
       <label class="field"><span>Caregiver's name</span><input type="text" name="caregiver_name" value="${esc(s.caregiver_name)}"></label>
       <label class="field"><span>Caregiver's mobile number</span><input type="tel" name="caregiver_phone" value="${esc(s.caregiver_phone)}" inputmode="tel"></label>
       <label class="field"><span>Tell caregiver after this many misses in a row</span><input type="number" name="miss_threshold" min="1" max="10" value="${s.miss_threshold}"></label>
+      <label class="choice"><input type="checkbox" name="auto_sms" ${s.auto_sms ? "checked" : ""}> Send an SMS to the caregiver automatically</label>
+      <p class="hint" style="margin:.4rem 0 1rem">The phone texts the caregiver by itself, even if MediCare is closed. Uses your normal SMS rate. Android phones only.</p>
+      ${s.auto_sms ? `<button type="button" class="btn" data-smstest>${icon("phone")} Send a test SMS</button>` : ""}
       <h2>Reminders</h2>
       <label class="field"><span>Wait this many minutes for an answer (grace period)</span><input type="number" name="grace_minutes" min="5" max="240" value="${s.grace_minutes}"></label>
       <label class="field"><span>"Later" waits this many minutes</span><input type="number" name="snooze_minutes" min="1" max="120" value="${s.snooze_minutes}"></label>
@@ -565,6 +569,11 @@ document.addEventListener("click", async (ev) => {
       document.querySelector("input[name=name]")?.scrollIntoView({ behavior: "smooth", block: "center" });
       return toast("Filled in. Please check every detail.");
     }
+    if ("smstest" in ds) {
+      await api.smsTest();
+      toast(`Test SMS sent to ${state.settings.caregiver_name || "the caregiver"}`);
+      return;
+    }
     if ("perm" in ds) { toast((await ensurePermission()) ? "Notifications are allowed" : "Notifications are not allowed. Turn them on in the phone's settings."); return; }
     if ("test" in ds) {
       openReminder([{ id: -1, name: "Test medicine", strength: "", qty: "1", form: "Tablet", meal: "after", due_at: "" }]);
@@ -612,12 +621,23 @@ document.addEventListener("submit", async (ev) => {
         s.grace_minutes = Number(v("grace_minutes"));
         s.snooze_minutes = Math.max(1, Number(v("snooze_minutes")) || 10);
         s.voice = f.elements.voice.checked;
+        s.auto_sms = f.elements.auto_sms.checked;
+        if (s.auto_sms && !state.settings.auto_sms) {
+          if (!s.caregiver_phone) throw "Add the caregiver's mobile number to send automatic SMS";
+          const st = await api.smsStatus(true);
+          if (st.supported && st.permission !== "granted") {
+            s.auto_sms = false;
+            state.error = "SMS permission was not given, so automatic SMS is off. You can allow it in the phone's Settings > Apps > MediCare > Permissions.";
+          } else if (!st.supported) {
+            toast("Automatic SMS works only in the Android app");
+          }
+        }
       }
       if (!s.user_name) throw "Please enter your name";
       s.onboarded = true;
       state.settings = await api.saveSettings(s);
       if (f.id === "onboard") { await ensurePermission().catch(() => {}); return go("home"); }
-      toast("Settings saved");
+      if (!state.error) toast("Settings saved");
       return render();
     }
     if (f.id === "medform") {
