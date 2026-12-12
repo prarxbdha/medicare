@@ -43,17 +43,22 @@ jobs:
       - name: Create app icons (including Android sizes)
         run: npx tauri icon app-icon.png
 
+      - name: Find the Android NDK
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-}"
+          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+            NDK="$ANDROID_HOME/ndk/$(ls "$ANDROID_HOME/ndk" | sort -V | tail -1)"
+          fi
+          echo "Using NDK: $NDK"
+          echo "NDK_HOME=$NDK" >> "$GITHUB_ENV"
+
       - name: Create the Android project
-        env:
-          NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
         run: |
           if [ ! -d src-tauri/gen/android ]; then
             npx tauri android init --ci
           fi
 
       - name: Build APK (64-bit and 32-bit ARM phones)
-        env:
-          NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
         run: npx tauri android build --apk --target aarch64 --target armv7 --ci
 
       - name: Sign APK
