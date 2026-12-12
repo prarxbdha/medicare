@@ -18,6 +18,7 @@ fn e<E: std::fmt::Display>(err: E) -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub onboarded: bool,
     pub user_name: String,
@@ -29,6 +30,8 @@ pub struct Settings {
     pub miss_threshold: i64,
     pub snooze_minutes: i64,
     pub voice: bool,
+    /// Send the caregiver alert by SMS automatically (Android only).
+    pub auto_sms: bool,
     pub morning: String,
     pub afternoon: String,
     pub evening: String,
@@ -46,6 +49,7 @@ impl Default for Settings {
             miss_threshold: 2,
             snooze_minutes: 10,
             voice: true,
+            auto_sms: false,
             morning: "08:00".into(),
             afternoon: "13:00".into(),
             evening: "18:00".into(),
@@ -137,6 +141,15 @@ pub struct Today {
     pub next: Option<DoseView>,
     pub misses_in_row: i64,
     pub alert: Option<Alert>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct PlannedSms {
+    pub id: i64,
+    /// Local time "YYYY-MM-DD HH:MM:SS"
+    pub at: String,
+    pub phone: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -484,17 +497,20 @@ impl Db {
         Ok((count, last))
     }
 
+    fn alert_message(s: &Settings, count: i64, last: &str) -> String {
+        let who = if s.user_name.trim().is_empty() { "Your family member".to_string() } else { s.user_name.trim().to_string() };
+        format!(
+            "MediCare alert: {who} has missed or not confirmed {count} medicine reminders in a row. Most recent: {last}. Please check on them."
+        )
+    }
+
     fn check_alert(&self, now: NaiveDateTime, s: &Settings) -> Res<()> {
         if self.open_alert()?.is_some() {
             return Ok(());
         }
         let (count, last) = self.misses_in_row()?;
         if count >= s.miss_threshold {
-            let who = if s.user_name.trim().is_empty() { "Your family member".to_string() } else { s.user_name.trim().to_string() };
-            let message = format!(
-                "MediCare alert: {who} has missed or not confirmed {count} medicine reminders in a row. Most recent: {}. Please check on them.",
-                last.unwrap_or_default()
-            );
+            let message = Db::alert_message(s, count, &last.unwrap_or_default());
             self.conn
                 .execute(
                     "INSERT INTO alerts(created_at,miss_count,message,status) VALUES(?1,?2,?3,'open')",
@@ -537,6 +553,51 @@ impl Db {
             )
             .map_err(e)?;
         self.set_meta("alert_reset_at", &fmt(now))
+    }
+
+    /// For automatic SMS: if the reminders still waiting go unanswered, when
+    /// would the miss threshold be reached? Returns at most one planned SMS,
+    /// for the dose whose grace period ending would trigger the alert.
+    /// The phone sends it at that time unless the plan is replaced first
+    /// (every answer in the app replans).
+    pub fn planned_sms(&self, now: NaiveDateTime) -> Res<Option<PlannedSms>> {
+        let s = self.settings()?;
+        if !s.auto_sms || s.caregiver_phone.trim().is_empty() || self.open_alert()?.is_some() {
+            return Ok(None);
+        }
+        let (mut count, _) = self.misses_in_row()?;
+        let waiting = self.doses_where(
+            "d.status IN ('pending','postponed') AND d.due_at > ?1",
+            &fmt(now - Duration::minutes(s.grace_minutes)),
+            now,
+            s.grace_minutes,
+        )?;
+        let mut waiting = waiting;
+        waiting.sort_by(|a, b| a.due_at.cmp(&b.due_at).then(a.id.cmp(&b.id)));
+        for d in waiting {
+            count += 1;
+            if count >= s.miss_threshold {
+                let at = parse_dt(&d.due_at)? + Duration::minutes(s.grace_minutes) + Duration::minutes(1);
+                return Ok(Some(PlannedSms {
+                    id: d.id,
+                    at: fmt(at),
+                    phone: s.caregiver_phone.trim().to_string(),
+                    message: Db::alert_message(&s, count, &format!("{} at {}", d.name, d.time)),
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The phone already texted the caregiver (while the app was closed):
+    /// close the open alert as sent, so it is not sent twice.
+    pub fn mark_alert_sent_by_phone(&self, at: NaiveDateTime) -> Res<()> {
+        if let Some(a) = self.open_alert()? {
+            self.close_alert(a.id, "sent", at)?;
+        } else {
+            self.set_meta("alert_reset_at", &fmt(at))?;
+        }
+        Ok(())
     }
 
     pub fn respond(&self, dose_id: i64, action: &str, now: NaiveDateTime) -> Res<()> {
@@ -792,6 +853,80 @@ mod tests {
         assert!(t.doses.is_empty());
         let (n, _) = db.misses_in_row().unwrap();
         assert_eq!(n, 2);
+    }
+
+    fn sms_setup() -> Db {
+        let db = setup();
+        let mut s = db.settings().unwrap();
+        s.auto_sms = true;
+        s.caregiver_phone = "9876543210".into();
+        db.save_settings(&s).unwrap();
+        db
+    }
+
+    #[test]
+    fn old_settings_without_auto_sms_still_load() {
+        let db = Db::memory().unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO settings(key,value) VALUES('app', ?1)",
+                [r#"{"onboarded":true,"user_name":"Lakshmi","caregiver_name":"","caregiver_phone":"1","grace_minutes":45,"miss_threshold":3,"snooze_minutes":10,"voice":true,"morning":"07:00","afternoon":"13:00","evening":"18:00","night":"21:00"}"#],
+            )
+            .unwrap();
+        let s = db.settings().unwrap();
+        assert_eq!(s.user_name, "Lakshmi");
+        assert_eq!(s.grace_minutes, 45);
+        assert!(!s.auto_sms);
+    }
+
+    #[test]
+    fn sms_planned_for_the_dose_that_would_reach_threshold() {
+        let db = sms_setup();
+        db.save_medicine(&med("Metformin", &["08:00", "13:00", "21:00"]), true, at("2026-12-10 07:00")).unwrap();
+        // Threshold 2, nothing missed yet: the 2nd unanswered dose (13:00) triggers it, after its 30 min grace.
+        let p = db.planned_sms(at("2026-12-10 07:30")).unwrap().unwrap();
+        assert_eq!(p.at, "2026-12-10 13:31:00");
+        assert_eq!(p.phone, "9876543210");
+        assert!(p.message.contains("Lakshmi") && p.message.contains("Metformin at 13:00"));
+    }
+
+    #[test]
+    fn sms_plan_moves_when_a_dose_is_taken_or_missed() {
+        let db = sms_setup();
+        db.save_medicine(&med("Metformin", &["08:00", "13:00", "21:00"]), true, at("2026-12-10 07:00")).unwrap();
+        let t = db.today(at("2026-12-10 08:05")).unwrap();
+        db.respond(t.due[0].id, "taken", at("2026-12-10 08:05")).unwrap();
+        // 08:00 taken: now 13:00 and 21:00 must both be missed.
+        assert_eq!(db.planned_sms(at("2026-12-10 08:06")).unwrap().unwrap().at, "2026-12-10 21:31:00");
+        let t = db.today(at("2026-12-10 13:05")).unwrap();
+        db.respond(t.due[0].id, "missed", at("2026-12-10 13:05")).unwrap();
+        // One miss already: the next unanswered dose (21:00) completes the run.
+        assert_eq!(db.planned_sms(at("2026-12-10 13:06")).unwrap().unwrap().at, "2026-12-10 21:31:00");
+    }
+
+    #[test]
+    fn no_sms_plan_when_off_or_alert_open() {
+        let db = setup();
+        db.save_medicine(&med("Metformin", &["08:00", "13:00"]), true, at("2026-12-10 07:00")).unwrap();
+        assert!(db.planned_sms(at("2026-12-10 07:30")).unwrap().is_none(), "auto_sms is off");
+        let db = sms_setup();
+        db.save_medicine(&med("Metformin", &["08:00", "13:00"]), true, at("2026-12-10 07:00")).unwrap();
+        db.today(at("2026-12-10 14:00")).unwrap();
+        assert!(db.open_alert().unwrap().is_some());
+        assert!(db.planned_sms(at("2026-12-10 14:00")).unwrap().is_none(), "open alert is sent now, not planned");
+    }
+
+    #[test]
+    fn sms_sent_by_phone_closes_alert_and_resets() {
+        let db = sms_setup();
+        db.save_medicine(&med("Metformin", &["08:00", "13:00", "21:00"]), true, at("2026-12-10 07:00")).unwrap();
+        // App closed all day; phone sent the SMS at 13:31. App opens at 15:00.
+        db.refresh(at("2026-12-10 15:00")).unwrap();
+        assert!(db.open_alert().unwrap().is_some());
+        db.mark_alert_sent_by_phone(at("2026-12-10 13:31")).unwrap();
+        let t = db.today(at("2026-12-10 15:00")).unwrap();
+        assert!(t.alert.is_none());
+        assert_eq!(t.misses_in_row, 0);
     }
 
     #[test]

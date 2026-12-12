@@ -6,7 +6,7 @@
 const KEY = "medicare-preview";
 const DEFAULT_SETTINGS = {
   onboarded: false, user_name: "", caregiver_name: "", caregiver_phone: "",
-  grace_minutes: 30, miss_threshold: 2, snooze_minutes: 10, voice: true,
+  grace_minutes: 30, miss_threshold: 2, snooze_minutes: 10, voice: true, auto_sms: false,
   morning: "08:00", afternoon: "13:00", evening: "18:00", night: "21:00",
 };
 
@@ -177,7 +177,9 @@ export async function handle(cmd, a) {
   const db = load();
   const now = new Date();
   switch (cmd) {
-    case "get_settings": return { ...db.settings };
+    case "get_settings": return { ...DEFAULT_SETTINGS, ...db.settings };
+    case "sms_status": return { supported: false, permission: "unsupported" };
+    case "sms_test": throw "Automatic SMS works only on Android phones";
     case "save_settings": {
       const s = a.settings;
       for (const t of [s.morning, s.afternoon, s.evening, s.night]) check(HM.test(t), `'${t}' is not a time like 08:30`);

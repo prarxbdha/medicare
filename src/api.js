@@ -27,4 +27,6 @@ export const api = {
   respond: (doseId, action) => call("respond", { doseId, action }),
   history: (days) => call("history", { days }),
   closeAlert: (id, status) => call("close_alert", { id, status }),
+  smsStatus: (request) => call("sms_status", { request }),
+  smsTest: () => call("sms_test"),
 };
